@@ -18,6 +18,10 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "dma.h"
+#include "spi.h"
+#include "usart.h"
+#include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -50,6 +54,7 @@
 #define TAG_ACK_WAIT_MS   10000U
 #define SEEKER_LISTEN_MS  4000U
 #define GPS_SEND_MS       1000U
+#define GPS_PRINT_MS      1000U
 
 /* USER CODE END PD */
 
@@ -59,11 +64,6 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-SPI_HandleTypeDef hspi1;
-
-UART_HandleTypeDef huart1;
-UART_HandleTypeDef huart2;
-DMA_HandleTypeDef hdma_usart1_rx;
 
 /* USER CODE BEGIN PV */
 /***************** GPS TESTING CODE BEGIN *********************/
@@ -79,11 +79,6 @@ char dbg[64];				// Added for printing debug
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
-static void MX_GPIO_Init(void);
-static void MX_DMA_Init(void);
-static void MX_USART2_UART_Init(void);
-static void MX_USART1_UART_Init(void);
-static void MX_SPI1_Init(void);
 /* USER CODE BEGIN PFP */
 void UART_Print(char *message);
 
@@ -108,17 +103,17 @@ static void lora_set_preamble(LoRa* l, uint16_t n)
 }
 
 /* 12-byte GPS packet: [type][id][seq][fix][lat e6 (4B)][lon e6 (4B)] */
-//static uint8_t gps_pack(uint8_t* p, uint8_t seq)
-//{
-//    int32_t lat = (int32_t)((double)hgps.latitude  * 1000000.0);
-//    int32_t lon = (int32_t)((double)hgps.longitude * 1000000.0);
-//    p[0] = MSG_GPS; p[1] = MY_TAG_ID; p[2] = seq; p[3] = hgps.is_valid ? 1 : 0;
-//    memcpy(&p[4], &lat, 4);
-//    memcpy(&p[8], &lon, 4);
-//    return 12;
-//}
-//
-///********************* GPS TESTING FUNCTION BEGIN **************************/
+static uint8_t gps_pack(uint8_t* p, uint8_t seq)
+{
+    int32_t lat = (int32_t)((double)hgps.latitude  * 1000000.0);
+    int32_t lon = (int32_t)((double)hgps.longitude * 1000000.0);
+    p[0] = MSG_GPS; p[1] = MY_TAG_ID; p[2] = seq; p[3] = hgps.is_valid ? 1 : 0;
+    memcpy(&p[4], &lat, 4);
+    memcpy(&p[8], &lon, 4);
+    return 12;
+}
+
+/********************* GPS TESTING FUNCTION BEGIN **************************/
 
 /* Feed whatever new bytes DMA has dropped into the buffer to lwgps */
 static void gps_poll(void)
@@ -152,6 +147,58 @@ static void gps_poll(void)
     gps_tail = head % GPS_RX_BUF_SIZE;
 }
 
+void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
+{
+    if (huart->Instance == USART1) {
+        gps_head = Size;
+    }
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+    if (huart->Instance == USART1) {
+        gps_head = 0;
+        gps_tail = 0;
+        HAL_UARTEx_ReceiveToIdle_DMA(&huart1, gps_dma_buf, GPS_RX_BUF_SIZE);
+    }
+}
+
+static void gps_print(void)
+{
+    char msg[200];
+    int  n;
+//    int validity = hgps.is_valid;
+//    snprintf(dbg, sizeof(dbg), "hgps.is_valid = %d\r\n", validity);
+//    UART_Print(dbg);
+    if (!hgps.is_valid) {
+//    	UART_Print("Still inside IF statement\r\n");
+        n = snprintf(msg, sizeof(msg),
+                     "No fix yet | sats in view: %d | sats in use: %d\r\n",
+                     (int)hgps.sats_in_view, (int)hgps.sats_in_use);
+    } else {
+//    	UART_Print("Inside Else statement... Should be working now\r\n");
+        n = snprintf(msg, sizeof(msg), "Lat: %.6f  Lon: %.6f  Alt: %.1f m  Speed: %.1f km/h  " "Sats: %d  UTC: %02d:%02d:%02d\r\n",(double)hgps.latitude,(double)hgps.longitude,(double)hgps.altitude,(double)lwgps_to_speed(hgps.speed, LWGPS_SPEED_KPH),(int)hgps.sats_in_use,(int)hgps.hours, (int)hgps.minutes, (int)hgps.seconds);
+    }
+    HAL_UART_Transmit(&huart2, (uint8_t *)msg, (uint16_t)n, 100);
+}
+/****************************** DEBUG CODE ****************************/
+/* continuous RX for up to timeout_ms; returns bytes of the first valid packet, 0 if none */
+//static uint8_t rx_window(LoRa* l, uint8_t* buf, uint8_t len, uint32_t timeout_ms)
+//{
+//    uint8_t n = 0;
+//    LoRa_write(l, RegIrqFlagsMask, 0x00);
+//    LoRa_write(l, RegIrqFlags, 0xFF);
+//    LoRa_startReceiving(l);
+//    uint32_t t0 = HAL_GetTick();
+//    while (n == 0 && (HAL_GetTick() - t0) < timeout_ms) {
+//        gps_poll();
+//        n = LoRa_checkRx(l, buf, len);
+//    }
+//    LoRa_gotoMode(l, STNBY_MODE);
+//    return n;
+//}
+
+/************************** DEBUG CODE ***********************************/
 /* Print one line on USART2 */
 //static void gps_print(void)
 //{
@@ -183,7 +230,6 @@ static void gps_poll(void)
   */
 int main(void)
 {
-
 
   /* USER CODE BEGIN 1 */
 
@@ -266,7 +312,7 @@ int main(void)
   const char *hello = "GPS demo started, waiting for NMEA data...\r\n";
   HAL_UART_Transmit(&huart2, (uint8_t *)hello, strlen(hello), 100);
 
-  //uint32_t last_print = HAL_GetTick();
+  uint32_t last_print = HAL_GetTick();
 
   /************************ GPS TESTING CODE END *******************************/
 
@@ -274,100 +320,129 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  //    /* USER CODE BEGIN 3 */
-  //  }
   while (1)
   {
- #if ROLE_TAG
-  			UART_Print("[TAG] sleep\r\n");
-  			LoRa_gotoMode(&myLora, SLEEP_MODE);
-  			uint32_t t0 = HAL_GetTick();
-  			while (HAL_GetTick() - t0 < TAG_SLEEP_MS) gps_poll();   // placeholder for RTC + Stop mode later
+    /* USER CODE END WHILE */
 
-  			int8_t cad = LoRa_startcadmode(&myLora, 200);
-  			if (cad < 0) UART_Print("[TAG] CAD timeout\r\n");
-  			if (cad != 1) continue;                                  // clear: back to sleep
-  			UART_Print("[TAG] CAD detected, checking sync word\r\n");
+    /* USER CODE BEGIN 3 */
+#if ROLE_TAG
+ 			UART_Print("[TAG] sleep\r\n");
+ 			LoRa_gotoMode(&myLora, SLEEP_MODE);
+ 			uint32_t t0 = HAL_GetTick();
+ 			while (HAL_GetTick() - t0 < TAG_SLEEP_MS) gps_poll();   // placeholder for RTC + Stop mode later
 
-  			n = LoRa_receive(&myLora, rx, sizeof(rx), 7000);
-  			if (!(n >= 3 && rx[0] == MSG_WAKE && rx[1] == MY_TAG_ID)) {
-  				UART_Print("[TAG] no valid WAKE, back to sleep\r\n");
-  				continue;
-  			}
+ 			int8_t cad = LoRa_startcadmode(&myLora, 200);
+ 			if (cad < 0) UART_Print("[TAG] CAD timeout\r\n");
+ 			if (cad != 1) continue;                                  // clear: back to sleep
+ 			UART_Print("[TAG] CAD detected, checking sync word\r\n");
 
-  			uint8_t seq = rx[2];
-  			while (1) {
-  				HAL_Delay(20);                                       // let the seeker switch TX to RX
-  				uint8_t ack[3] = { MSG_ACK, MY_TAG_ID, seq };
-  				LoRa_transmit(&myLora, ack, 3, 500);
-  				UART_Print("[TAG] ACK sent, waiting\r\n");
+ 			n = LoRa_receive(&myLora, rx, sizeof(rx), 7000);
+ 			if (!(n >= 3 && rx[0] == MSG_WAKE && rx[1] == MY_TAG_ID)) {
+ 				UART_Print("[TAG] no valid WAKE, back to sleep\r\n");
+ 				continue;
+ 			}
 
-  				uint8_t woke = 0;
-  				t0 = HAL_GetTick();
-  				while (HAL_GetTick() - t0 < TAG_ACK_WAIT_MS) {
-  					n = LoRa_receive(&myLora, rx, sizeof(rx), 7000);
-  					if (n >= 3 && rx[0] == MSG_WAKE && rx[1] == MY_TAG_ID) { seq = rx[2]; woke = 1; break; }
-  				}
-  				if (!woke) break;                                    // silence: seeker got the ACK
-  				UART_Print("[TAG] WAKE again, resending ACK\r\n");
-  			}
+ 			uint8_t seq = rx[2];
+ 			while (1) {
+ 				HAL_Delay(20);                                       // let the seeker switch TX to RX
+ 				uint8_t ack[3] = { MSG_ACK, MY_TAG_ID, seq };
+ 				LoRa_transmit(&myLora, ack, 3, 500);
+ 				UART_Print("[TAG] ACK sent, waiting\r\n");
 
-  			UART_Print("[TAG] lost mode\r\n");
-  			seq = 0;
-  			while (1) {
-  				uint8_t pkt[12];
-  				gps_poll();
-  				gps_pack(pkt, seq++);
-  				LoRa_transmit(&myLora, pkt, 12, 500);
-  				t0 = HAL_GetTick();
-  				while (HAL_GetTick() - t0 < GPS_SEND_MS) gps_poll();
-  			}
+ 				uint8_t woke = 0;
+ 				t0 = HAL_GetTick();
+ 				while (HAL_GetTick() - t0 < TAG_ACK_WAIT_MS) {
+ 					n = LoRa_receive(&myLora, rx, sizeof(rx), 7000);
+ 					if (n >= 3 && rx[0] == MSG_WAKE && rx[1] == MY_TAG_ID) { seq = rx[2]; woke = 1; break; }
+ 				}
+ 				if (!woke) break;                                    // silence: seeker got the ACK
+ 				UART_Print("[TAG] WAKE again, resending ACK\r\n");
+ 			}
+
+ 			UART_Print("[TAG] lost mode\r\n");
+ 			seq = 0;
+ 			while (1) {
+ 				uint8_t pkt[12];
+ 				gps_poll();
+ 				gps_pack(pkt, seq++);
+ 				LoRa_transmit(&myLora, pkt, 12, 500);
+ 				t0 = HAL_GetTick();
+ 				while (HAL_GetTick() - t0 < GPS_SEND_MS) gps_poll();
+ 			}
 
 #else   /* ---------------- SEEKER ---------------- */
-  			uint8_t found = 0;
+ 			uint8_t found = 0;
 
-  			UART_Print("[SEEKER] boot listen\r\n");
-  			uint32_t t0 = HAL_GetTick();
-  			while (HAL_GetTick() - t0 < SEEKER_LISTEN_MS) {
-  				n = LoRa_receive(&myLora, rx, sizeof(rx), 500);
-  				if (n >= 12 && rx[0] == MSG_GPS && rx[1] == MY_TAG_ID) { found = 1; break; }   // tag already in lost mode
-  			}
+ 			UART_Print("[SEEKER] boot listen\r\n");
+ 			uint32_t t0 = HAL_GetTick();
+ 			while (HAL_GetTick() - t0 < SEEKER_LISTEN_MS) {
+ 				n = LoRa_receive(&myLora, rx, sizeof(rx), 500);
+ 				if (n >= 12 && rx[0] == MSG_GPS && rx[1] == MY_TAG_ID) { found = 1; break; }   // tag already in lost mode
+ 			}
 
-  			uint8_t seq = 0;
-  			while (!found) {
-  				uint8_t wake[3] = { MSG_WAKE, MY_TAG_ID, ++seq };
-  				UART_Print("[SEEKER] TX WAKE (long preamble)\r\n");
-  				lora_set_preamble(&myLora, WAKE_PREAMBLE);
-  				LoRa_transmit(&myLora, wake, 3, 8000);
-  				lora_set_preamble(&myLora, 8);
+ 			//normally after 4 secs we start sending...
+ 			uint8_t seq = 0;
+ 			while (!found) { //we dont want it run basically if data is completely received...
+ 				uint8_t wake[3] = { MSG_WAKE, MY_TAG_ID, ++seq };
+ 				UART_Print("[SEEKER] TX WAKE (long preamble)\r\n");
+ 				snprintf(dbg, sizeof(dbg), "Wake[0]: %d, Wake[1]: %d, Wake[2]:%d\r\n",wake[0], wake[1], wake[2]);
+ 				UART_Print(dbg);		//Debug
+ 				lora_set_preamble(&myLora, WAKE_PREAMBLE);
+ 				LoRa_transmit(&myLora, wake, 3, 8000);
+ 				lora_set_preamble(&myLora, 8);
 
-  				n = LoRa_receive(&myLora, rx, sizeof(rx), 1000);
-  				if (n >= 3 && rx[0] == MSG_ACK && rx[1] == MY_TAG_ID) {
-  					UART_Print("[SEEKER] ACK received\r\n");
-  					found = 1;
-  				} else {
-  					UART_Print("[SEEKER] no ACK, retrying\r\n");
-  				}
-  			}
+ 				n = LoRa_receive(&myLora, rx, sizeof(rx), 1000);
+ 				if (n >= 3 && rx[0] == MSG_ACK && rx[1] == MY_TAG_ID) {
+ 					UART_Print("[SEEKER] ACK received\r\n");
+ 					found = 1;
+ 				} else {
+ 					UART_Print("[SEEKER] no ACK, retrying\r\n");
+ 				}
+ 			}
 
-  			UART_Print("[SEEKER] lost mode\r\n");
-  			LoRa_startReceiving(&myLora);                            // continuous RX
-  			while (1) {
-  				gps_poll();
-  				n = LoRa_checkRx(&myLora, rx, sizeof(rx));
-  				if (n >= 12 && rx[0] == MSG_GPS && rx[1] == MY_TAG_ID) {
-  					int32_t lat, lon;
-  					char msg[96];
-  					memcpy(&lat, &rx[4], 4);
-  					memcpy(&lon, &rx[8], 4);
-  					sprintf(msg, "Tag seq=%d fix=%d lat=%ld lon=%ld rssi=%d\r\n",
-  							rx[2], rx[3], (long)lat, (long)lon, LoRa_getRSSI(&myLora));
-  					UART_Print(msg);
-  				}
-  			}
+ 			UART_Print("[SEEKER] lost mode\r\n");
+ 			LoRa_startReceiving(&myLora);                            // continuous RX
+ 			uint32_t last_gps_print = HAL_GetTick();
+ 			while (1) {
+ 			    gps_poll();
+
+ 			    /* seeker's own GPS, once per second */
+ 			    if (HAL_GetTick() - last_gps_print >= GPS_PRINT_MS) {
+ 			        last_gps_print = HAL_GetTick();
+ 			        UART_Print("[SEEKER GPS] ");
+ 			        gps_print();
+ 			    }
+
+ 			    n = LoRa_checkRx(&myLora, rx, sizeof(rx));
+ 			    if (n >= 12 && rx[0] == MSG_GPS && rx[1] == MY_TAG_ID) {
+ 			        int32_t lat, lon;
+ 			        char msg[96];
+ 			        memcpy(&lat, &rx[4], 4);
+ 			        memcpy(&lon, &rx[8], 4);
+ 			        sprintf(msg, "Tag seq=%d fix=%d lat=%ld lon=%ld rssi=%d\r\n",
+ 			                rx[2], rx[3], (long)lat, (long)lon, LoRa_getRSSI(&myLora));
+ 			        UART_Print(msg);
+ 			    }
+ 			}
+
+//  			UART_Print("[SEEKER] lost mode\r\n");
+//  			LoRa_startReceiving(&myLora);                            // continuous RX
+//  			while (1) {
+//  				gps_poll();
+//  				n = LoRa_checkRx(&myLora, rx, sizeof(rx));
+//  				if (n >= 12 && rx[0] == MSG_GPS && rx[1] == MY_TAG_ID) {
+//  					int32_t lat, lon;
+//  					char msg[96];
+//  					memcpy(&lat, &rx[4], 4);
+//  					memcpy(&lon, &rx[8], 4);
+//  					sprintf(msg, "Tag seq=%d fix=%d lat=%ld lon=%ld rssi=%d\r\n",
+//  							rx[2], rx[3], (long)lat, (long)lon, LoRa_getRSSI(&myLora));
+//  					UART_Print(msg);
+//  				}
+//  			}
 #endif
-    	}
-    /* USER CODE END 3 */
+    }
+  /* USER CODE END 3 */
 }
 
 /**
@@ -404,170 +479,6 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
-}
-
-/**
-  * @brief SPI1 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_SPI1_Init(void)
-{
-
-  /* USER CODE BEGIN SPI1_Init 0 */
-
-  /* USER CODE END SPI1_Init 0 */
-
-  /* USER CODE BEGIN SPI1_Init 1 */
-
-  /* USER CODE END SPI1_Init 1 */
-  /* SPI1 parameter configuration*/
-  hspi1.Instance = SPI1;
-  hspi1.Init.Mode = SPI_MODE_MASTER;
-  hspi1.Init.Direction = SPI_DIRECTION_2LINES;
-  hspi1.Init.DataSize = SPI_DATASIZE_8BIT;
-  hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
-  hspi1.Init.CLKPhase = SPI_PHASE_1EDGE;
-  hspi1.Init.NSS = SPI_NSS_SOFT;
-  hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_2;
-  hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
-  hspi1.Init.TIMode = SPI_TIMODE_DISABLE;
-  hspi1.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
-  hspi1.Init.CRCPolynomial = 10;
-  if (HAL_SPI_Init(&hspi1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN SPI1_Init 2 */
-
-  /* USER CODE END SPI1_Init 2 */
-
-}
-
-/**
-  * @brief USART1 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_USART1_UART_Init(void)
-{
-
-  /* USER CODE BEGIN USART1_Init 0 */
-
-  /* USER CODE END USART1_Init 0 */
-
-  /* USER CODE BEGIN USART1_Init 1 */
-
-  /* USER CODE END USART1_Init 1 */
-  huart1.Instance = USART1;
-  huart1.Init.BaudRate = 115200;
-  huart1.Init.WordLength = UART_WORDLENGTH_8B;
-  huart1.Init.StopBits = UART_STOPBITS_1;
-  huart1.Init.Parity = UART_PARITY_NONE;
-  huart1.Init.Mode = UART_MODE_TX_RX;
-  huart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
-  huart1.Init.OverSampling = UART_OVERSAMPLING_16;
-  if (HAL_UART_Init(&huart1) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN USART1_Init 2 */
-
-  /* USER CODE END USART1_Init 2 */
-
-}
-
-/**
-  * @brief USART2 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_USART2_UART_Init(void)
-{
-
-  /* USER CODE BEGIN USART2_Init 0 */
-
-  /* USER CODE END USART2_Init 0 */
-
-  /* USER CODE BEGIN USART2_Init 1 */
-
-  /* USER CODE END USART2_Init 1 */
-  huart2.Instance = USART2;
-  huart2.Init.BaudRate = 115200;
-  huart2.Init.WordLength = UART_WORDLENGTH_8B;
-  huart2.Init.StopBits = UART_STOPBITS_1;
-  huart2.Init.Parity = UART_PARITY_NONE;
-  huart2.Init.Mode = UART_MODE_TX_RX;
-  huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
-  huart2.Init.OverSampling = UART_OVERSAMPLING_16;
-  if (HAL_UART_Init(&huart2) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN USART2_Init 2 */
-
-  /* USER CODE END USART2_Init 2 */
-
-}
-
-/**
-  * Enable DMA controller clock
-  */
-static void MX_DMA_Init(void)
-{
-
-  /* DMA controller clock enable */
-  __HAL_RCC_DMA1_CLK_ENABLE();
-
-  /* DMA interrupt init */
-  /* DMA1_Channel5_IRQn interrupt configuration */
-  HAL_NVIC_SetPriority(DMA1_Channel5_IRQn, 0, 0);
-  HAL_NVIC_EnableIRQ(DMA1_Channel5_IRQn);
-
-}
-
-/**
-  * @brief GPIO Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_GPIO_Init(void)
-{
-  GPIO_InitTypeDef GPIO_InitStruct = {0};
-  /* USER CODE BEGIN MX_GPIO_Init_1 */
-
-  /* USER CODE END MX_GPIO_Init_1 */
-
-  /* GPIO Ports Clock Enable */
-  __HAL_RCC_GPIOA_CLK_ENABLE();
-  __HAL_RCC_GPIOB_CLK_ENABLE();
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, LORA_NSS_Pin|LORA_RST_Pin, GPIO_PIN_SET);
-
-  /*Configure GPIO pin : LORA_NSS_Pin */
-  GPIO_InitStruct.Pin = LORA_NSS_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
-  HAL_GPIO_Init(LORA_NSS_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : DIO0_Pin DIO1_Pin */
-  GPIO_InitStruct.Pin = DIO0_Pin|DIO1_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : LORA_RST_Pin */
-  GPIO_InitStruct.Pin = LORA_RST_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_MEDIUM;
-  HAL_GPIO_Init(LORA_RST_GPIO_Port, &GPIO_InitStruct);
-
-  /* USER CODE BEGIN MX_GPIO_Init_2 */
-
-  /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */

@@ -57,10 +57,10 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
-#define GPS_TX_Pin GPIO_PIN_2
-#define GPS_TX_GPIO_Port GPIOA
-#define GPS_RX_Pin GPIO_PIN_3
-#define GPS_RX_GPIO_Port GPIOA
+#define SERIAL_MONITOR_TX_Pin GPIO_PIN_2
+#define SERIAL_MONITOR_TX_GPIO_Port GPIOA
+#define SERIAL__MONITOR_RX_Pin GPIO_PIN_3
+#define SERIAL__MONITOR_RX_GPIO_Port GPIOA
 #define LORA_SCK_Pin GPIO_PIN_5
 #define LORA_SCK_GPIO_Port GPIOA
 #define LORA_MISO_Pin GPIO_PIN_6
@@ -74,10 +74,10 @@ void Error_Handler(void);
 #define DIO0_EXTI_IRQn EXTI1_IRQn
 #define LORA_RST_Pin GPIO_PIN_10
 #define LORA_RST_GPIO_Port GPIOB
-#define SERIAL_MONITOR_TX_Pin GPIO_PIN_9
-#define SERIAL_MONITOR_TX_GPIO_Port GPIOA
-#define SERIAL_MONITOR_RX_Pin GPIO_PIN_10
-#define SERIAL_MONITOR_RX_GPIO_Port GPIOA
+#define GPS_TX_Pin GPIO_PIN_9
+#define GPS_TX_GPIO_Port GPIOA
+#define GPS_RX_Pin GPIO_PIN_10
+#define GPS_RX_GPIO_Port GPIOA
 
 /* USER CODE BEGIN Private defines */
 
